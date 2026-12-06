@@ -15,9 +15,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-          cache-disabled: true
-      - name: Build
-        run: gradle :app:assembleDebug --console=plain
+      - name: Build (до 3 попыток)
+        run: |
+          for i in 1 2 3; do
+            gradle :app:assembleDebug --console=plain && exit 0
+            echo "Попытка $i не удалась, ждём 45 секунд"
+            sleep 45
+          done
+          exit 1
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
