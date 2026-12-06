@@ -9,17 +9,22 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -33,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,16 +50,32 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 private const val HOST = "try-on-diffusion.p.rapidapi.com"
-private const val URL = "https://$HOST/try-on-file"
+private const val ENDPOINT = "https://$HOST/try-on-file"
 private val client = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build()
+
+private val Violet = Color(0xFF8B5CF6)
+private val Pink = Color(0xFFEC4899)
+private val Accent = Brush.horizontalGradient(listOf(Violet, Pink))
+
+private val IDEAS = listOf(
+    "Кожаная куртка" to "a black leather jacket and blue jeans",
+    "Летнее платье" to "a white summer dress",
+    "Худи" to "a red hoodie and grey sweatpants",
+    "Костюм" to "a navy business suit with a white shirt",
+    "Плащ" to "a beige trench coat and black trousers"
+)
 
 class Picked(val bytes: ByteArray, val preview: ImageBitmap)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Violet)) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) { App() }
             }
         }
@@ -86,7 +108,7 @@ private suspend fun tryOn(key: String, person: ByteArray, cloth: ByteArray?, pro
                 .addFormDataPart("avatar_image", "avatar.jpg", person.toRequestBody(jpeg))
             if (cloth != null) form.addFormDataPart("clothing_image", "clothing.jpg", cloth.toRequestBody(jpeg))
             if (prompt.isNotBlank()) form.addFormDataPart("clothing_prompt", prompt.trim())
-            val req = Request.Builder().url(URL)
+            val req = Request.Builder().url(ENDPOINT)
                 .header("x-rapidapi-key", key).header("x-rapidapi-host", HOST)
                 .post(form.build()).build()
             client.newCall(req).execute().use { r ->
@@ -116,15 +138,17 @@ private fun saveToGallery(ctx: Context, bytes: ByteArray): Boolean = runCatching
 fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scroll = rememberScrollState()
     val prefs = remember { ctx.getSharedPreferences("tryon", Context.MODE_PRIVATE) }
     var key by remember { mutableStateOf(prefs.getString("key", "") ?: "") }
     var keyInput by remember { mutableStateOf(key) }
     var editKey by remember { mutableStateOf(key.isBlank()) }
     var person by remember { mutableStateOf<Picked?>(null) }
     var cloth by remember { mutableStateOf<Picked?>(null) }
+    var useText by remember { mutableStateOf(false) }
     var prompt by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var resultBytes by remember { mutableStateOf<ByteArray?>(null) }
     var resultImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var saved by remember { mutableStateOf(false) }
@@ -136,80 +160,158 @@ fun App() {
         if (uri != null) scope.launch { cloth = withContext(Dispatchers.IO) { prepare(ctx, uri) } }
     }
     val imageOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-    val canRun = !busy && key.isNotBlank() && person != null && (cloth != null || prompt.isNotBlank())
+    val canRun = !busy && key.isNotBlank() && person != null &&
+        (if (useText) prompt.isNotBlank() else cloth != null)
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B1035), Color(0xFF0B0B14))))) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF140C2B), Color(0xFF0A0A12))))) {
+        // мягкие цветные «блики» на фоне
+        Box(
+            Modifier.size(380.dp).offset(x = (-120).dp, y = (-100).dp)
+                .background(Brush.radialGradient(listOf(Color(0x558B5CF6), Color.Transparent)))
+        )
+        Box(
+            Modifier.size(340.dp).align(Alignment.BottomEnd).offset(x = 100.dp, y = 80.dp)
+                .background(Brush.radialGradient(listOf(Color(0x44EC4899), Color.Transparent)))
+        )
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .statusBarsPadding().navigationBarsPadding().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            Modifier.fillMaxSize().verticalScroll(scroll)
+                .statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp)
+                .animateContentSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Try On", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            Text("Примерка одежды по фото или описанию", color = Color.White.copy(alpha = 0.7f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Try On ✨", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    Text("Примерка одежды по фото или описанию", fontSize = 14.sp, color = Color.White.copy(alpha = 0.65f))
+                }
+                if (!editKey) TextButton(onClick = { editKey = true }) { Text("🔑 ✓") }
+            }
 
             if (editKey) {
-                Text("Ключ RapidAPI (бесплатно: rapidapi.com → «Try-On Diffusion» → Subscribe → BASIC, 100 запросов в месяц)",
-                    fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
-                OutlinedTextField(
-                    value = keyInput, onValueChange = { keyInput = it }, singleLine = true,
-                    label = { Text("x-rapidapi-key") }, visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(onClick = {
-                    key = keyInput.trim(); prefs.edit().putString("key", key).apply(); editKey = key.isBlank()
-                }, enabled = keyInput.isNotBlank()) { Text("Сохранить ключ") }
-            } else {
-                TextButton(onClick = { editKey = true }) { Text("Ключ сохранён ✓  Изменить") }
+                GlassCard("Ключ RapidAPI", "🔑") {
+                    Text(
+                        "Бесплатно: rapidapi.com → «Try-On Diffusion» → Subscribe → BASIC (100 запросов в месяц).",
+                        fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f)
+                    )
+                    OutlinedTextField(
+                        value = keyInput, onValueChange = { keyInput = it }, singleLine = true,
+                        label = { Text("x-rapidapi-key") }, visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GradientButton("Сохранить ключ", keyInput.isNotBlank(), false) {
+                        key = keyInput.trim(); prefs.edit().putString("key", key).apply(); editKey = key.isBlank()
+                    }
+                }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PhotoSlot("Ваше фото", person, Modifier.weight(1f)) { pickPerson.launch(imageOnly) }
-                PhotoSlot("Фото одежды", cloth, Modifier.weight(1f)) { pickCloth.launch(imageOnly) }
+            GlassCard("Ваше фото", "1") {
+                PhotoSlot("Выбрать фото\nв полный рост", person, Modifier.fillMaxWidth(0.6f).align(Alignment.CenterHorizontally)) {
+                    pickPerson.launch(imageOnly)
+                }
             }
-            OutlinedTextField(
-                value = prompt, onValueChange = { prompt = it },
-                label = { Text("Или опишите одежду (лучше по-английски)") },
-                placeholder = { Text("a black leather jacket and blue jeans") },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(
-                onClick = {
-                    busy = true; error = null; saved = false
-                    scope.launch {
-                        tryOn(key, person!!.bytes, cloth?.bytes, prompt).fold(
-                            onSuccess = { b ->
-                                resultBytes = b
-                                resultImg = BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                            },
-                            onFailure = { error = it.message ?: "Нет соединения" }
-                        )
-                        busy = false
+
+            GlassCard("Одежда", "2") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !useText, onClick = { useText = false }, label = { Text("📷 По фото") })
+                    FilterChip(selected = useText, onClick = { useText = true }, label = { Text("✍️ По описанию") })
+                }
+                if (!useText) {
+                    PhotoSlot("Выбрать фото\nодежды", cloth, Modifier.fillMaxWidth(0.6f).align(Alignment.CenterHorizontally)) {
+                        pickCloth.launch(imageOnly)
                     }
-                },
-                enabled = canRun,
-                modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(18.dp)
-            ) {
-                if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                else Text("Примерить", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    OutlinedTextField(
+                        value = prompt, onValueChange = { prompt = it },
+                        label = { Text("Описание (лучше по-английски)") },
+                        placeholder = { Text("a black leather jacket and blue jeans") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IDEAS.forEach { (label, value) ->
+                            AssistChip(onClick = { prompt = value }, label = { Text(label) })
+                        }
+                    }
+                }
             }
-            error?.let { Text(it, color = Color(0xFFFF8A80)) }
+
+            GradientButton("Примерить", canRun, busy) {
+                busy = true; errorMsg = null; saved = false
+                scope.launch {
+                    tryOn(key, person!!.bytes, if (useText) null else cloth?.bytes, if (useText) prompt else "").fold(
+                        onSuccess = { b ->
+                            resultBytes = b
+                            resultImg = BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+                        },
+                        onFailure = { errorMsg = it.message ?: "Нет соединения" }
+                    )
+                    busy = false
+                    if (resultImg != null && errorMsg == null) { delay(250); scroll.animateScrollTo(scroll.maxValue) }
+                }
+            }
+            if (busy) Text("Генерация обычно занимает 5–10 секунд…", fontSize = 13.sp, color = Color.White.copy(alpha = 0.65f))
+            errorMsg?.let { Text(it, color = Color(0xFFFF8A80)) }
 
             resultImg?.let { img ->
-                Image(
-                    img, null,
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)),
-                    contentScale = ContentScale.FillWidth
-                )
-                OutlinedButton(
-                    onClick = { saved = resultBytes?.let { saveToGallery(ctx, it) } ?: false },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (saved) "Сохранено в Pictures/TryOn ✓" else "Сохранить в галерею") }
+                GlassCard("Результат", "✓") {
+                    Image(
+                        img, null,
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)),
+                        contentScale = ContentScale.FillWidth
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { saved = resultBytes?.let { saveToGallery(ctx, it) } ?: false },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (saved) "Сохранено ✓" else "Сохранить") }
+                        OutlinedButton(
+                            onClick = { resultImg = null; resultBytes = null; saved = false },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Убрать") }
+                    }
+                    if (saved) Text("Файл лежит в Pictures/TryOn", fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f))
+                }
             }
+
             Text(
-                "Фото отправляются на сервер сервиса. Используйте только свои. Результат примеряет образ целиком и ограничен размером 768×1024.",
-                fontSize = 12.sp, color = Color.White.copy(alpha = 0.5f)
+                "Фото отправляются на сервер сервиса. Используйте только свои. Сервис примеряет образ целиком, результат до 768×1024.",
+                fontSize = 12.sp, color = Color.White.copy(alpha = 0.45f)
             )
         }
+    }
+}
+
+@Composable
+fun GlassCard(title: String, step: String, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(30.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                Text(step, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        content()
+    }
+}
+
+@Composable
+fun GradientButton(text: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Box(
+        Modifier.fillMaxWidth().height(58.dp).alpha(if (enabled || loading) 1f else 0.4f)
+            .clip(shape).background(Accent)
+            .clickable(enabled = enabled && !loading, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.5.dp)
+        else Text(text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -218,12 +320,21 @@ fun PhotoSlot(label: String, picked: Picked?, modifier: Modifier, onClick: () ->
     val shape = RoundedCornerShape(20.dp)
     Box(
         modifier.aspectRatio(0.75f).clip(shape)
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(Color.White.copy(alpha = 0.07f))
             .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        if (picked != null) Image(picked.preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text("＋\n$label", textAlign = TextAlign.Center, color = Color.White.copy(alpha = 0.7f))
+        if (picked != null) {
+            Image(picked.preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Text(
+                "Заменить", fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        } else {
+            Text("＋\n$label", textAlign = TextAlign.Center, fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f))
+        }
     }
 }
